@@ -1,7 +1,26 @@
-"""PlayGama bot — Pocket Station (full 1→50, reach N, hint/ad, or timed run)."""
+"""PlayGama bot — Pocket Station (GitHub Actions ready).
+
+Modes:
+  full         → solve levels 1→50
+  reach_level  → solve up to TARGET_LEVEL
+  hint_ad      → play PLAY_TIME seconds, click Hint → watch ad → close
+
+Environment variables (all optional):
+  PROXIES           one proxy per line (same formats as GUI)
+  BOT_MODE          full | reach_level | hint_ad        (default: full)
+  PLAY_TIME         seconds per run, 0 = unlimited      (default: 780)
+  TARGET_LEVEL      level N for reach_level             (default: 10)
+  HINT_AD_SECONDS   free-play seconds before HINT       (default: 780)
+  TOTAL_RUNS        how many runs to perform            (default: 1)
+  PARALLEL          parallel workers                    (default: 1)
+  HEADLESS          "1"/"true" (default) or "0"/"false"
+  MOVES_FILE        path to moves JSON                  (default: ./Pocket-Station-Moves.json)
+  PROXY_TYPE        http | https | socks4 | socks5      (default: http)
+  HINT_EVERY        periodic HINT every N levels        (default: 10)
+  NAV_TIMEOUT_MS    page.goto timeout                   (default: 60000)
+"""
 from __future__ import annotations
 
-import io
 import json
 import os
 import random
@@ -98,7 +117,7 @@ _MOVE_KEYS = ["KeyW", "KeyA", "KeyS", "KeyD",
 
 
 # --------------------------------------------------------------------------- #
-# Error logging & tracing
+# Logging / errors
 # --------------------------------------------------------------------------- #
 
 def _log_error(log: Optional[Callable[[str], None]], where: str,
@@ -223,7 +242,7 @@ class BotConfig:
     url: str = GAME_URL
     total_plays: int = 1
     parallel: int = 1
-    headless: bool = False
+    headless: bool = True
     proxies: list = field(default_factory=list)
     default_proxy_type: str = "http"
     tolerate_missing_hint: bool = True
@@ -238,12 +257,10 @@ class BotConfig:
     blocker_per_pass_s: float = 6.0
     ad_max_wait: float = 45.0
     ad_close_timeout: float = 20.0
-    # Mode
-    mode: str = "full"              # "full" | "reach_level" | "hint_ad"
+    mode: str = "full"
     target_level: int = 50
     hint_ad_play_seconds: int = 15
     final_level: int = 50
-    # Total play time per run (0 = unlimited)
     play_time_seconds: int = 0
     restart_on_stuck: bool = True
     max_restarts: int = 10
@@ -1209,7 +1226,6 @@ def solve_levels(page: Page, book: MovesBook, cfg: BotConfig,
         log("   ⚠ level number not detected — assuming 1")
 
     while not state.stop.is_set() and level <= target_level:
-        # Per-run play time check
         if deadline_ts is not None and time.time() >= deadline_ts:
             log(f"⏱ per-run play time reached at level {level} — stopping run")
             return True
@@ -1440,7 +1456,6 @@ def _open_and_run(browser: Browser, cfg: BotConfig, proxy: Optional[dict],
         resolve_blockers(page, state, log=log, budget=8.0)
         _refocus_play_zone(page, state, log)
 
-        # Compute per-run deadline (0 = unlimited)
         deadline_ts = (time.time() + cfg.play_time_seconds
                        if cfg.play_time_seconds and cfg.play_time_seconds > 0
                        else None)
@@ -1453,7 +1468,6 @@ def _open_and_run(browser: Browser, cfg: BotConfig, proxy: Optional[dict],
             stage = PlanStage.PLAY
             play_s = cfg.hint_ad_play_seconds
             if cfg.play_time_seconds and cfg.play_time_seconds > 0:
-                # use play_time_seconds as the free-play duration
                 play_s = cfg.play_time_seconds
             _free_play_seconds(page, state, play_s, log)
             log(f"[W{wid}] triggering HINT → ad…")
@@ -1659,3 +1673,65 @@ def run_bot(cfg: BotConfig,
     if dead:
         log(f"⛔ Dead proxies dropped: {len(dead)}/{len(cfg.proxies)}")
     return state
+
+
+# --------------------------------------------------------------------------- #
+# Entrypoint (GitHub Actions reads env vars here)
+# --------------------------------------------------------------------------- #
+
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, "").strip() or default)
+    except ValueError:
+        return default
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    v = os.environ.get(name, "").strip().lower()
+    if not v:
+        return default
+    return v in ("1", "true", "yes", "on")
+
+
+def build_config_from_env() -> BotConfig:
+    proxies_raw = os.environ.get("PROXIES", "")
+    ptype = os.environ.get("PROXY_TYPE", "http").strip().lower() or "http"
+    proxies = parse_proxies(proxies_raw, ptype)
+
+    mode = os.environ.get("BOT_MODE", "full").strip().lower() or "full"
+    if mode not in ("full", "reach_level", "hint_ad"):
+        mode = "full"
+
+    moves_file = os.environ.get("MOVES_FILE", MOVES_FILE)
+    if not os.path.isabs(moves_file):
+        moves_file = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                  moves_file)
+
+    cfg = BotConfig(
+        url=os.environ.get("GAME_URL", GAME_URL),
+        total_plays=max(1, _env_int("TOTAL_RUNS", 1)),
+        parallel=max(1, min(10, _env_int("PARALLEL", 1))),
+        headless=_env_bool("HEADLESS", True),
+        proxies=proxies,
+        default_proxy_type=ptype,
+        moves_file=moves_file,
+        hint_every_n_levels=_env_int("HINT_EVERY", 10),
+        mode=mode,
+        target_level=_env_int("TARGET_LEVEL", 10),
+        hint_ad_play_seconds=_env_int("HINT_AD_SECONDS", 780),
+        play_time_seconds=_env_int("PLAY_TIME", 780),
+        nav_timeout_ms=_env_int("NAV_TIMEOUT_MS", 60_000),
+        trace_success=_env_bool("TRACE", True),
+    )
+    return cfg
+
+
+if __name__ == "__main__":
+    cfg = build_config_from_env()
+    print(f"🚀 GitHub Actions run: mode={cfg.mode} "
+          f"runs={cfg.total_plays} parallel={cfg.parallel} "
+          f"play_time={cfg.play_time_seconds}s "
+          f"proxies={len(cfg.proxies)} headless={cfg.headless}")
+    run_bot(cfg, log=print,
+            progress=lambda d, t: print(f"progress {d}/{t}"))
+    print("✅ GitHub Actions run finished")

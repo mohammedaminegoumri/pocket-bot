@@ -1,0 +1,30 @@
+name: Pocket Bot Runner
+
+on:
+  schedule:
+    - cron: '0 */2 * * *'   # Run every 2 hours (adjust as needed)
+  workflow_dispatch:          # Also supports manual trigger
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30       # Single run timeout, prevent hanging
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Playwright and Chromium
+        run: |
+          pip install -r requirements.txt
+          playwright install --with-deps chromium
+
+      - name: Run Pocket Bot
+        env:
+          PROXIES: ${{ secrets.PROXIES }}
+        run: python pocket_bot.py

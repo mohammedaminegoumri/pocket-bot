@@ -2,13 +2,13 @@ name: Pocket Bot Runner
 
 on:
   schedule:
-    - cron: '0 */2 * * *'   # Run every 2 hours (adjust as needed)
-  workflow_dispatch:          # Also supports manual trigger
+    - cron: '0 */2 * * *'   # Runs every 2 hours (UTC)
+  workflow_dispatch:          # Allows you to click "Run workflow" manually
 
 jobs:
   run-bot:
     runs-on: ubuntu-latest
-    timeout-minutes: 30       # Single run timeout, prevent hanging
+    timeout-minutes: 30
 
     steps:
       - name: Checkout code
@@ -27,4 +27,10 @@ jobs:
       - name: Run Pocket Bot
         env:
           PROXIES: ${{ secrets.PROXIES }}
+          BOT_MODE: full           # change to: reach_level or hint_ad
+          PLAY_TIME: "780"
+          TARGET_LEVEL: "10"
+          TOTAL_RUNS: "1"
+          PARALLEL: "1"
+          HEADLESS: "true"
         run: python pocket_bot.py

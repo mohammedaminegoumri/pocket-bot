@@ -30,7 +30,7 @@ jobs:
           BOT_MODE: full           # change to: reach_level or hint_ad
           PLAY_TIME: "780"
           TARGET_LEVEL: "10"
-          TOTAL_RUNS: "1"
+          TOTAL_RUNS: "33"
           PARALLEL: "1"
           HEADLESS: "true"
         run: python pocket_bot.py

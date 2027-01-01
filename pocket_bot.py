@@ -33,6 +33,19 @@ from typing import Callable, Iterable, Optional
 
 from playwright.sync_api import sync_playwright, Browser, Page, Frame
 
+
+def _safe(fn, *args, default=None, retries: int = 1, **kwargs):
+    """Call fn with retries on any exception."""
+    last = None
+    for i in range(retries + 1):
+        try:
+            return fn(*args, **kwargs)
+        except Exception as e:
+            last = e
+            if i < retries:
+                time.sleep(0.1 * (i + 1))
+    return default
+
 GAME_URL = "https://playgama.com/sandbox/game/hmfxfcfdlxwbt5"
 MOVES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           "Pocket-Station-Moves.json")
@@ -250,10 +263,10 @@ class BotConfig:
     moves_file: str = MOVES_FILE
     hint_every_n_levels: int = 10
     key_retries: int = 2
-    max_seconds_per_level: float = 90.0
+    max_seconds_per_level: float = 60.0
     max_proxy_failures: int = 2
-    nav_timeout_ms: int = 60_000
-    canvas_timeout_s: float = 35.0
+    nav_timeout_ms: int = 45_000
+    canvas_timeout_s: float = 25.0
     blocker_per_pass_s: float = 6.0
     ad_max_wait: float = 45.0
     ad_close_timeout: float = 20.0
@@ -458,9 +471,11 @@ class State:
 # --------------------------------------------------------------------------- #
 
 def _interruptible_sleep(seconds: float, stop: threading.Event):
+    if seconds <= 0:
+        return
     end = time.time() + seconds
     while time.time() < end and not stop.is_set():
-        time.sleep(min(0.1, max(0, end - time.time())))
+        time.sleep(min(0.05, max(0, end - time.time())))
 
 
 def _norm(text: str) -> str:
@@ -1071,24 +1086,24 @@ def use_hint(page: Page, state: State, log: Callable[[str], None],
 
 def _free_play_seconds(page: Page, state: State, seconds: int,
                        log: Callable[[str], None]):
-    log(f"🎮 free play for {seconds}s (WASD + HUD focus)")
-    _focus_game(page)
+    log(f"🎮 free play for {seconds}s")
+    try:
+        _focus_game(page)
+    except Exception:
+        pass
     end = time.time() + seconds
     last_log = time.time()
     while time.time() < end and not state.stop.is_set():
         try:
             key = random.choice(_MOVE_KEYS)
-            if random.random() < 0.6:
-                page.keyboard.down(key)
-                _interruptible_sleep(random.uniform(0.25, 0.7), state.stop)
-                page.keyboard.up(key)
-            else:
-                page.keyboard.press(key)
-                _interruptible_sleep(random.uniform(0.1, 0.3), state.stop)
+            page.keyboard.press(key)
         except Exception:
-            pass
-        _interruptible_sleep(random.uniform(0.15, 0.4), state.stop)
-        if time.time() - last_log > 30:
+            try:
+                _focus_game(page)
+            except Exception:
+                pass
+        _interruptible_sleep(random.uniform(0.08, 0.2), state.stop)
+        if time.time() - last_log > 45:
             elapsed = int(time.time() - (end - seconds))
             log(f"   ⏱ free play {elapsed}s / {seconds}s")
             last_log = time.time()
@@ -1102,31 +1117,44 @@ def _press_letter(page: Page, keymap: dict[str, str], letter: str) -> bool:
     key = keymap.get(letter.upper())
     if not key:
         return False
-    try:
-        page.keyboard.press(key)
-        return True
-    except Exception:
-        return False
+    for attempt in range(2):
+        try:
+            page.keyboard.press(key)
+            return True
+        except Exception:
+            if attempt == 0:
+                time.sleep(0.05)
+            continue
+    return False
 
 
 def _wait_for_moves_advance(page: Page, prev_moves: Optional[int],
-                            state: State, timeout: float = 2.5
+                            state: State, timeout: float = 1.8
                             ) -> tuple[bool, Optional[int], float]:
     t0 = time.time()
     if prev_moves is None:
-        _interruptible_sleep(0.25, state.stop)
-        p = _perceive(page)
-        return True, p.moves, time.time() - t0
+        _interruptible_sleep(0.12, state.stop)
+        try:
+            p = _perceive(page)
+            return True, p.moves, time.time() - t0
+        except Exception:
+            return True, None, time.time() - t0
     deadline = t0 + timeout
     while time.time() < deadline and not state.stop.is_set():
+        try:
+            p = _perceive(page)
+            if p.victory:
+                return True, p.moves, time.time() - t0
+            if p.moves is not None and p.moves > prev_moves:
+                return True, p.moves, time.time() - t0
+        except Exception:
+            pass
+        _interruptible_sleep(0.06, state.stop)
+    try:
         p = _perceive(page)
-        if p.victory:
-            return True, p.moves, time.time() - t0
-        if p.moves is not None and p.moves > prev_moves:
-            return True, p.moves, time.time() - t0
-        _interruptible_sleep(0.12, state.stop)
-    p = _perceive(page)
-    return False, p.moves, time.time() - t0
+        return False, p.moves, time.time() - t0
+    except Exception:
+        return False, None, time.time() - t0
 
 
 def _press_enter(page: Page) -> bool:
@@ -1154,13 +1182,16 @@ def _wait_for_next_level(page: Page, state: State, prev_level: Optional[int],
 
 
 def _wait_for_counter_ready(page: Page, state: State,
-                            timeout: float = 3.0) -> Optional[int]:
+                            timeout: float = 2.0) -> Optional[int]:
     deadline = time.time() + timeout
     while time.time() < deadline and not state.stop.is_set():
-        p = _perceive(page)
-        if p.moves is not None:
-            return p.moves
-        _interruptible_sleep(0.2, state.stop)
+        try:
+            p = _perceive(page)
+            if p.moves is not None:
+                return p.moves
+        except Exception:
+            pass
+        _interruptible_sleep(0.1, state.stop)
     return None
 
 
@@ -1198,7 +1229,7 @@ def _replay_row(page: Page, book: MovesBook, row: str, level: int,
             log(f"   ↳ no counter advance at move {i+1}/{len(row)}")
             return False
         prev_moves = new_moves
-        _interruptible_sleep(random.uniform(0.08, 0.22), state.stop)
+        _interruptible_sleep(random.uniform(0.03, 0.08), state.stop)
     return True
 
 
@@ -1326,7 +1357,7 @@ def solve_levels(page: Page, book: MovesBook, cfg: BotConfig,
                             **{"from": prev_moves - 1 if prev_moves else 0,
                                "to": new_moves,
                                "wait_s": round(elapsed, 3)})
-            _interruptible_sleep(random.uniform(0.08, 0.22), state.stop)
+            _interruptible_sleep(random.uniform(0.03, 0.08), state.stop)
 
         if stuck:
             if trace is not None:
@@ -1439,7 +1470,7 @@ def _open_and_run(browser: Browser, cfg: BotConfig, proxy: Optional[dict],
         log(f"[W{wid}] opening game (attempt {attempt_i}, proxy={pstr})…")
         page.goto(cfg.url, wait_until="domcontentloaded",
                   timeout=cfg.nav_timeout_ms)
-        _interruptible_sleep(random.uniform(2.0, 4.0), state.stop)
+        _interruptible_sleep(random.uniform(1.0, 2.0), state.stop)
         if state.stop.is_set():
             return False, False
 
